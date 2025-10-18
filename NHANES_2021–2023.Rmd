@@ -1,0 +1,544 @@
+---
+title: "NHANES 2021–2023: BMI, SBP, and Demographic Analysis"
+author: "Natalie Chu"
+date: "`r Sys.Date()`"
+output: html_document
+---
+# Introduction
+
+The purpose of this report is to demonstrate reproducible data cleaning, wrangling, and visualization using the 2021–2023 National Health and Nutrition Examination Survey (NHANES).
+The analyses focus on body mass index (BMI) and blood pressure measurements among U.S. adults aged 20 years and older.
+Specifically, this report investigates three main questions:
+
+The association between BMI and mean systolic blood pressure (SBP) and whether this association differs by sex.
+
+The distribution of BMI across different race and education groups.
+
+The consistency of repeated blood pressure measurements (SBP and DBP) across three trials.
+All analyses were performed using cleaned datasets after removing missing values and outliers, and all figures were generated in R using reproducible code.
+
+# 1. Setup
+```{r setup, message=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+
+pkgs <- c("tidyverse","haven","janitor","stringr","scales","skimr","naniar","knitr")
+to_install <- setdiff(pkgs, rownames(installed.packages()))
+if (length(to_install)) install.packages(to_install)
+invisible(lapply(pkgs, library, character.only = TRUE))
+
+dir.create("outputs", showWarnings = FALSE)
+data_dir <- "C:/Users/Natalie/OneDrive/桌面/健康大數據/outputs_w5"
+```
+
+## Data Loading and Overview
+```{r load-data, echo=FALSE}
+demo <- read_xpt(file.path(data_dir,"DEMO_L.XPT")) %>% clean_names()
+bpx  <- read_xpt(file.path(data_dir,"BPXO_L.XPT")) %>% clean_names()
+bmx  <- read_xpt(file.path(data_dir,"BMX_L.XPT")) %>% clean_names()
+```
+
+```{r data-overview}
+skimr::skim(demo)
+gg_miss_var(bpx, show_pct = TRUE) +
+  theme_minimal(base_size = 14) +
+  labs(title = "Proportion of Missing Values per Variable")
+```
+
+# 2.	Q1: Association between BMI and Mean SBP by Sex
+## Step 1: Raw Data Setup
+```{r raw-dataset}
+sbp_cols <- names(bpx)[stringr::str_detect(names(bpx), "^bpxo?sy[1-3]$")] 
+dbp_cols <- names(bpx)[stringr::str_detect(names(bpx), "^bpxo?di[1-3]$")] 
+bmi_raw <- bmx %>%
+  transmute(seqn, bmi_raw = bmxbmi)  
+
+table(demo$riagendr) 
+
+demo <- demo %>%
+  mutate(riagendr = as.numeric(riagendr)) %>%       
+  filter(is.na(riagendr) | riagendr %in% c(1, 2))   
+
+demo_sex <- demo %>%
+  transmute(seqn, age = ridageyr,
+            sex = factor(riagendr, levels=c(1,2), labels=c("Male","Female")))
+
+dat_raw <- demo_sex %>%
+  left_join(bmi_raw, by="seqn") %>%  
+  filter(age >= 20) %>%
+  mutate(
+    bmi_raw = ifelse(is.nan(bmi_raw), NA_real_, bmi_raw) # normalize NaN to NA
+  )
+sbp_mean <- bpx %>%
+  transmute(
+    seqn,
+    sbp_mean = rowMeans(select(., all_of(sbp_cols)), na.rm = TRUE)
+  )
+dbp_mean <- bpx %>%
+  transmute(
+    seqn,
+    dbp_mean = rowMeans(select(., all_of(dbp_cols)), na.rm = TRUE)
+  )
+dat_sbp_raw <- demo_sex %>%
+  left_join(sbp_mean, by = "seqn") %>%
+  filter(age >= 20) %>%
+  mutate(
+    sbp_mean = ifelse(is.nan(sbp_mean), NA_real_, sbp_mean)
+  )
+```
+
+## Step 2: Before plots BMI & SBP
+```{r Before-plots}
+# ---- BMI boxplot (BEFORE) ----
+bmi_before_df <- dat_raw %>% transmute(stage = "Before (raw BMI)", value = bmi_raw)
+x <- bmi_before_df$value
+qs <- quantile(x, c(.25,.75), na.rm = TRUE)  # na.rm=TRUE to ignore missing values
+iqr <- qs[2]-qs[1]
+upper_whisker <- min(max(x, na.rm = TRUE), qs[2] + 1.5*iqr)
+bmi_before_label_y <- upper_whisker + 0.05*iqr
+bmi_before_N <- sum(!is.na(x))  
+
+p_bmi_before <- ggplot(bmi_before_df, aes(stage, value, fill = stage)) +
+  geom_boxplot(width = 0.6, outlier.alpha = 0.15, fatten = 1.2) +
+  geom_text(data = tibble(stage="Before (raw BMI)", y=bmi_before_label_y, N=bmi_before_N),
+            aes(stage, y, label=paste0("n = ", N)), hjust = -1, size = 3.5, inherit.aes = FALSE) +
+  scale_fill_manual(values = c("Before (raw BMI)" = "#D6E9F8")) +
+  labs(title = "BMI (BEFORE): Raw Distribution", x = NULL, y = "BMI") +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+  theme_minimal(base_size = 12) + theme(legend.position = "none", panel.grid.minor = element_blank())
+ggsave("outputs/q1_box_bmi_before.png", p_bmi_before, bg = "white")
+
+# ---- SBP boxplot (BEFORE) ----
+sbp_before_df <- dat_sbp_raw %>% transmute(stage = "Before (raw SBP)", value = sbp_mean)
+x_s <- sbp_before_df$value
+qs_s <- quantile(x_s, c(.25,.75), na.rm = TRUE)  
+iqr_s <- qs_s[2]-qs_s[1]
+upper_whisker_s <- min(max(x_s, na.rm = TRUE), qs_s[2] + 1.5*iqr_s)  
+sbp_before_label_y <- upper_whisker_s + 0.05*iqr_s
+sbp_before_N <- sum(!is.na(x_s)) 
+
+p_sbp_before <- ggplot(sbp_before_df, aes(stage, value, fill = stage)) +
+  geom_boxplot(width = 0.6, outlier.alpha = 0.15, fatten = 1.2) +
+  geom_text(data = tibble(stage="Before (raw SBP)", y=sbp_before_label_y, N=sbp_before_N),
+            aes(stage, y, label=paste0("n = ", N)), hjust = -1, size = 3.5, inherit.aes = FALSE) +
+  scale_fill_manual(values = c("Before (raw SBP)" = "#D6E9F8")) +
+  labs(title = "SBP (BEFORE): Raw Distribution", x = NULL, y = "SBP") +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+  theme_minimal(base_size = 12) + theme(legend.position = "none", panel.grid.minor = element_blank())
+ggsave("outputs/q1_box_sbp_before.png", p_sbp_before, bg = "white")
+p_bmi_before
+p_sbp_before
+```
+
+
+## Step 3: Outlier Cleaning BMI & SBP
+Outliers were identified using physiologic and statistical thresholds (IQR and MAD methods) and set to missing prior to visualization and analysis.
+
+```{r outlier-cleaning}
+BMI_LO <- 10; BMI_HI <- 80
+bmi_clean <- bmx %>%
+  transmute(seqn, bmxbmi) %>%
+  mutate(
+    q1 = quantile(bmxbmi, 0.25, na.rm=TRUE),
+    q3 = quantile(bmxbmi, 0.75, na.rm=TRUE),
+    iqr = q3 - q1,
+    lo_iqr = q1 - 1.5*iqr,
+    hi_iqr = q3 + 1.5*iqr,
+    med = median(bmxbmi, na.rm=TRUE),
+    madv = mad(bmxbmi, na.rm=TRUE),
+    z = ifelse(madv > 0, (bmxbmi - med)/(madv*1.4826), 0),  # 1.4826 to make it comparable to SD if normal
+    flag = (bmxbmi < BMI_LO | bmxbmi > BMI_HI) | (bmxbmi < lo_iqr | bmxbmi > hi_iqr) | (abs(z) > 3.5),  # flag outliers
+    bmxbmi_clean = ifelse(flag, NA_real_, bmxbmi)
+  ) %>% select(seqn, bmxbmi_clean)
+
+SBP_LO <- 70; SBP_HI <- 260
+sbp_clean <- bpx %>%
+  transmute(seqn, sbp_mean) %>%
+  mutate(
+    q1 = quantile(sbp_mean, 0.25, na.rm=TRUE),
+    q3 = quantile(sbp_mean, 0.75, na.rm=TRUE),
+    iqr = q3 - q1,
+    lo_iqr = q1 - 1.5*iqr,
+    hi_iqr = q3 + 1.5*iqr,
+    med = median(sbp_mean, na.rm=TRUE),
+    madv = mad(sbp_mean, na.rm=TRUE),
+    z = ifelse(madv > 0, (sbp_mean - med)/(madv*1.4826), 0),
+    flag = (sbp_mean < SBP_LO | sbp_mean > SBP_HI) | 
+           (sbp_mean < lo_iqr | sbp_mean > hi_iqr) | 
+           (abs(z) > 3.5),
+    mean_sbp_clean = ifelse(flag, NA_real_, sbp_mean)
+  ) %>% select(seqn, mean_sbp_clean)
+
+```
+
+
+## Step 4: Clean Data Setup BMI & SBP
+```{r clean-data}
+dat_clean <- demo_sex %>%
+  left_join(bmi_clean, by="seqn") %>%
+  filter(age >= 20) %>%
+  mutate(
+    bmxbmi_clean = ifelse(is.nan(bmxbmi_clean), NA_real_, bmxbmi_clean)  # normalize NaN to NA
+  )
+dat_sbp_clean <- demo_sex %>%
+  left_join(sbp_clean, by = "seqn") %>%
+  filter(age >= 20) %>%
+  mutate(mean_sbp_clean = ifelse(is.nan(mean_sbp_clean), NA_real_, mean_sbp_clean))
+```
+
+
+## Step 5: After Plots BMI & SBP
+```{r after plots, echo=FALSE}
+# ---- BMI boxplot (AFTER) ----
+bmi_after_df <- dat_clean %>% transmute(stage = "After (clean BMI)", value = bmxbmi_clean)
+x <- bmi_after_df$value
+qs <- quantile(x, c(.25,.75), na.rm = TRUE); 
+iqr <- qs[2]-qs[1]
+upper_whisker <- min(max(x, na.rm = TRUE), qs[2] + 1.5*iqr)
+bmi_after_label_y <- upper_whisker + 0.05*iqr
+bmi_after_N <- sum(!is.na(x))
+
+p_bmi_after <- ggplot(bmi_after_df, aes(stage, value, fill = stage)) +
+  geom_boxplot(width = 0.6, outlier.alpha = 0.15, fatten = 1.2) +
+  geom_text(data = tibble(stage="After (clean BMI)", y=bmi_after_label_y, N=bmi_after_N),
+            aes(stage, y, label=paste0("n = ", N)), hjust = -1, size = 3.5, inherit.aes = FALSE) +
+  scale_fill_manual(values = c("After (clean BMI)" = "#FCE5CD")) +
+  labs(title = "BMI (AFTER): Cleaned Distribution", x = NULL, y = "BMI") +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+  theme_minimal(base_size = 12) + theme(legend.position = "none", panel.grid.minor = element_blank())
+ggsave("outputs/q1_box_bmi_after.png", p_bmi_after, bg = "white")
+
+# ---- SBP boxplot (AFTER) ----
+sbp_after_df <- dat_sbp_clean %>% transmute(stage = "After (clean SBP)", value = mean_sbp_clean)
+x_s <- sbp_after_df$value
+qs_s <- quantile(x_s, c(.25,.75), na.rm = TRUE); 
+iqr_s <- qs_s[2]-qs_s[1]
+upper_whisker_s <- min(max(x_s, na.rm = TRUE), qs_s[2] + 1.5*iqr_s)
+sbp_after_label_y <- upper_whisker_s + 0.05*iqr_s
+sbp_after_N <- sum(!is.na(x_s))
+
+p_sbp_after <- ggplot(sbp_after_df, aes(stage, value, fill = stage)) +
+  geom_boxplot(width = 0.6, outlier.alpha = 0.15, fatten = 1.2) +
+  geom_text(data = tibble(stage="After (clean SBP)", y=sbp_after_label_y, N=sbp_after_N),
+            aes(stage, y, label=paste0("n = ", N)), hjust = -1, size = 3.5, inherit.aes = FALSE) +
+  scale_fill_manual(values = c("After (clean SBP)" = "#FCE5CD")) +
+  labs(title = "SBP (AFTER): Cleaned Distribution", x = NULL, y = "SBP") +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+  theme_minimal(base_size = 12) + theme(legend.position = "none", panel.grid.minor = element_blank())
+ggsave("outputs/q1_box_sbp_after.png", p_sbp_after, bg = "white")
+p_bmi_after
+p_sbp_after
+
+```
+
+After cleaning, 5,793 valid BMI observations remained (compared with 5,970 before cleaning).
+The median BMI after cleaning was around 30.
+For SBP, 5,686 valid records remained (compared with 5,863 before cleaning), with a post-cleaning median near 125 mmHg.
+Although the differences between the pre- and post-cleaning boxplots were subtle, extreme values at both tails were reduced.
+
+## Step 6: Missing Value Comparison BMI & SBP
+```{r missing-value, echo=FALSE}
+# ---- BMI Missingness Before vs After Cleaning ----
+miss_before <- tibble(
+  stage     = "Before",
+  variable  = "BMI",
+  n_missing = sum(is.na(dat_raw$bmi_raw)),
+  n_total   = nrow(dat_raw)
+) %>% mutate(p_missing = n_missing / n_total)
+
+miss_after <- tibble(
+  stage     = "After",
+  variable  = "BMI",
+  n_missing = sum(is.na(dat_clean$bmxbmi_clean)),
+  n_total   = nrow(dat_clean)
+) %>% mutate(p_missing = n_missing / n_total)
+
+miss_long <- bind_rows(miss_before, miss_after) %>%
+  mutate(stage = factor(stage, levels = c("Before","After")),  # ensure order in plot legend
+         variable = factor(variable, levels = "BMI"))          # ensure order in x-axis
+
+p_na_bar_1 <- ggplot(miss_long, aes(variable, p_missing, fill = stage)) +
+  geom_col(width=0.6, position="dodge") +                                                  
+  geom_text(aes(label = paste0(scales::percent(p_missing, 0.1),
+                               "\n(", n_missing, "/", n_total, ")")),                      
+            vjust=-0.2, size=3.5) +
+  scale_y_continuous(labels=scales::percent) +
+  labs(title = "SBP Missingness Before vs After Cleaning", x=NULL, y="Missing rate") +
+  theme_minimal(base_size=12) + theme(legend.position="top")
+
+pos <- position_dodge(width = 0.65) # to align text labels with bars when using dodge
+
+p_na_bar_2 <- ggplot(miss_long, aes(variable, p_missing, fill = stage)) +
+  geom_col(width = 0.6, position = pos) +
+  geom_text(aes(label = paste0(scales::percent(p_missing, 0.1),
+                               "\n(", n_missing, "/", n_total, ")")),
+            position = pos, vjust = -0.2, size = 3.5, lineheight = 0.95) +
+  scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.12))) +
+  scale_fill_manual(values = c("Before" = "#9EC5FE", "After" = "#FFCF99")) +
+  labs(title = "Missingness (NA) Before vs After Outlier Removal (BMI)",
+       x = NULL, y = "Missing rate", fill = "Stage") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank(),
+        plot.title = element_text(face = "bold"),
+        legend.position = "top")
+
+ggsave("outputs/q1_na_bmi_before_after.png", p_na_bar_2, bg = "white")
+
+# ---- SBP Missingness Before vs After Cleaning ----
+
+miss_before_sbp <- tibble(
+  stage     = "Before",
+  variable  = "SBP",
+  n_missing = sum(is.na(dat_sbp_raw$sbp_mean)),  
+  n_total   = nrow(bpx)
+) %>% mutate(p_missing = n_missing / n_total)
+
+miss_after_sbp <- tibble(
+  stage     = "After",
+  variable  = "SBP",
+  n_missing = sum(is.na(dat_sbp_clean$mean_sbp_clean)),  
+  n_total   = nrow(dat_sbp_clean)
+) %>% mutate(p_missing = n_missing / n_total)
+
+miss_long_sbp <- bind_rows(miss_before_sbp, miss_after_sbp) %>%
+  mutate(stage = factor(stage, levels = c("Before", "After")),
+         variable = factor(variable, levels = "SBP"))
+
+pos <- position_dodge(width = 0.65)
+
+p_na_bar_sbp <- ggplot(miss_long_sbp, aes(variable, p_missing, fill = stage)) +
+  geom_col(width = 0.6, position = pos) +
+  geom_text(aes(label = paste0(scales::percent(p_missing, 0.1),
+                               "\n(", n_missing, "/", n_total, ")")),
+            position = pos, vjust = -0.2, size = 3.5, lineheight = 0.95) +
+  scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.12))) +
+  scale_fill_manual(values = c("Before" = "#9EC5FE", "After" = "#FFCF99")) +
+  labs(title = "Missingness (NA) Before vs After Outlier Removal (SBP)",
+       x = NULL, y = "Missing rate", fill = "Stage") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank(),
+        plot.title = element_text(face = "bold"),
+        legend.position = "top")
+
+ggsave("outputs/q1_na_sbp_before_after.png", p_na_bar_sbp, bg = "white")
+p_na_bar_2
+p_na_bar_sbp
+```
+
+
+## Step 7: Scatter Plot of SBP vs BMI(after)
+```{r scatterplot, echo=FALSE}
+dat_final <- demo_sex %>%
+  left_join(bmi_clean, by="seqn") %>%
+  left_join(sbp_clean, by="seqn") %>%
+  filter(age >= 20)
+
+ggplot(dat_final, aes(x = bmxbmi_clean, y = mean_sbp_clean, color = sex)) +
+  geom_point(alpha = 0.5) +
+  geom_smooth(method = "lm", se = FALSE) +
+  labs(title = "BMI vs Mean SBP by Sex",
+       x = "BMI (cleaned)",
+       y = "Mean SBP (cleaned)") +
+  theme_minimal()
+ggsave("outputs/q1_scat_sbp_vs_bmi.png", bg = "white")
+```
+
+From the scatter plot, the regression trend line for males is slightly higher than that for females, with male mean SBP closer to 125 mmHg.
+For both sexes, mean SBP tends to increase slightly as BMI increases, suggesting a mild positive association between BMI and SBP.
+
+# 3.	Q2: Distribution of BMI by Race and Education Level
+## Educational Level and Race Distribution
+```{r edu-race}
+demo %>% count(dmdeduc2)
+
+# 2) Recode & relabel
+dat_edu <- demo %>%
+  transmute(
+    seqn,
+    age = ridageyr,
+    EDU = case_when(                  # case_when() is like ifelse() but for multiple conditions
+      dmdeduc2 %in% 1:5 ~ dmdeduc2,   # retain 1–5
+      TRUE ~ NA_real_                 # 7/9 -> NA
+    )
+  ) %>%
+  mutate(
+    EDU = factor(EDU,                 # mutate() adds new variables or transforms existing ones
+                 levels = 1:5,
+                 labels = c("<9th grade", "9–11th grade", "High school/GED", 
+                            "Some college/AA", "College or above"))
+  ) %>%
+  left_join(dat_clean %>% select(seqn, bmxbmi_clean), by = "seqn") %>%
+  drop_na(EDU, bmxbmi_clean)
+
+# race
+demo %>% count(ridreth3)
+dat_race <- demo %>%
+  transmute(
+    seqn,
+    age = ridageyr,
+    RACE = case_when(                  
+      ridreth3 %in% c(1, 2, 3, 4, 6, 7) ~ ridreth3,   
+      TRUE ~ NA_integer_                 
+    )
+  ) %>%
+  mutate(
+    RACE = factor(RACE,                 # mutate() adds new variables or transforms existing ones
+                 levels = c(1, 2, 3, 4, 6, 7),
+                 labels = c("Mexican American", "Other Hispanic", "non-Hispanic White", 
+                            "non-Hispanic Black", " non-Hispanic Asian", "non-Hispanic multiracial"))
+  ) %>%
+  left_join(dat_clean %>% select(seqn, bmxbmi_clean), by = "seqn") %>%
+  drop_na(RACE, bmxbmi_clean)
+
+```
+
+## Step 2: Visualization of edu & race distribution
+```{r visualization-edu&race}
+
+# 3) distribution table
+edu_dist <- dat_edu %>%
+  count(EDU) %>%                 # count occurrences of each education level
+  mutate(prop = n / sum(n),      # calculate proportions
+         variable = "EDU") %>%   # add a variable column for clarity
+  rename(category = EDU)         # rename EDU to category for consistency
+race_dist <- dat_race %>%
+  count(RACE) %>%                 
+  mutate(prop = n / sum(n),     
+         variable = "RACE") %>%   
+  rename(category = RACE)   
+# 4) output table & csv
+write.csv(edu_dist, file = "outputs/EDU_distribution.csv", row.names = FALSE) #row.names=FALSE to avoid writing row numbers
+write.csv(race_dist, file = "outputs/RACE_distribution.csv", row.names = FALSE)
+
+library(knitr)
+kable(edu_dist, digits = 3, caption = "Distribution of Educational Attainment (EDU)")
+kable(race_dist, digits = 3, caption = "Distribution of Ethnicity (RACE)")
+# 5) Boxplot for visualization
+p_bmi_interaction_1 <- dat_edu %>%
+  ggplot(aes(x = EDU, y = bmxbmi_clean)) +                               
+  geom_boxplot(position = position_dodge(0.8), outlier.alpha = 0.2) +    
+  labs(title = "BMI across Education Groups",
+       x = "Education Level", y = "BMI") +
+  theme_minimal(base_size = 13) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+ggsave("outputs/BMI_by_EDU_1.png", p_bmi_interaction_1, width = 10, height = 6, bg = "white")
+p_bmi_interaction_2 <- dat_race %>%
+  ggplot(aes(x = RACE, y = bmxbmi_clean)) +                               
+  geom_boxplot(position = position_dodge(0.8), outlier.alpha = 0.2) +    
+  labs(title = "BMI across Ethnicity Groups",
+       x = "Race", y = "BMI") +
+  theme_minimal(base_size = 13) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+ggsave("outputs/BMI_by_RACE_1.png", p_bmi_interaction_2, width = 10, height = 6, bg = "white")
+p_bmi_interaction_1
+p_bmi_interaction_2
+```
+
+### Race
+Across the six race/ethnicity categories, mean BMI values generally ranged between 25 and 30.
+Non-Hispanic Asians had the lowest BMI (around 25), while Mexican American and non-Hispanic Black participants had the highest (around 30).
+Among these groups, non-Hispanic Black participants also showed the widest interquartile range (IQR), indicating greater variability in BMI.
+
+### Educational level
+Across education levels, mean BMI values also fell within the 25–30 range.
+Participants with College or above education had the lowest mean BMI, while other groups showed similar central tendencies.
+The <9th grade group had a relatively narrow spread, whereas Some college/AA displayed the widest IQR, suggesting more heterogeneity in BMI among this subgroup.
+
+# 4. Q3: Repeated Blood Pressure Measurements
+This analysis compared systolic (SBP) and diastolic (DBP) blood pressure distributions across the three repeated measurements (trials).
+
+## Reshape SBP & DBP
+```{r reformat}
+library(tidyverse)
+# 1) Capture only the necessary columns for SBP & DBP and transform to long format ------------------------- # nolint
+#    Support both naming patterns (bpxosy1 or bpxsy1); the 'o' is optional.
+bpx_long <- bpx %>%
+  select(seqn, all_of(c(sbp_cols, dbp_cols))) %>%  
+  # From the dataset bpx, you’re selecting: seqn: the participant ID. sbp_cols and dbp_cols: two vectors containing SBP and DBP measurement variable names
+  # all_of() ensures all the columns listed in those vectors exist — otherwise R will throw an error
+  pivot_longer(
+    cols = -seqn, #take every column except seqn and pivot them.
+    names_to = c("measure", "trial"), # Split the original column names into two new variables
+    names_pattern = "^bpxo([sd]i|sy)([1-3])$",
+    # This regular expression defines how column names are split:
+    # ^bpxo means names start with “bpxo”.
+    # ([sd]i|sy) captures the part indicating pressure type: “di” → diastolic; “sy” → systolic
+    # ([1-3]) captures the measurement number (1, 2, or 3).
+    # $ means “end of the string.”
+    values_to = "value" # The actual blood pressure readings will be stored in a new column named value.
+  ) %>%
+  mutate(
+    measure = recode(measure,
+                     "sy" = "SBP",
+                     "di" = "DBP"),
+    trial = as.integer(trial)
+  )
+bpx_long_clean <- bpx_long %>%
+  mutate(
+    value_clean = case_when(
+      measure == "SBP" & (value < 70 | value > 260) ~ NA_real_,
+      measure == "DBP" & (value < 40 | value > 150) ~ NA_real_,
+      TRUE ~ value
+    )
+  )
+```
+
+
+## Distribution of SBP & DBP across 3 Trials
+```{r bp-by-trial}
+p_bp_interaction <- bpx_long_clean %>%
+  ggplot(aes(x = factor(trial), y = value, fill = measure)) +
+  geom_boxplot(outlier.alpha = 0.2) +
+  facet_wrap(~ measure, scales = "free_y") +
+  labs(title = "Distribution of SBP & DBP across 3 Trials (Cleaned Data)",
+       x = "Trial", y = "Blood Pressure (mmHg)") +
+  theme_minimal(base_size = 13)
+ggsave("outputs/BP_by_TRIAL.png", p_bp_interaction, width = 10, height = 6, bg = "white")
+p_bp_interaction
+```
+
+Boxplots showed similar central tendencies across the three trials for both SBP and DBP, with only minor fluctuations between trials.
+
+## Distribution of Max Difference Between 3 Trials
+```{r bp-diff}
+library(dplyr)
+bp_wide <- bpx_long_clean %>%
+  select(seqn, measure, trial, value_clean) %>%
+  pivot_wider(names_from = trial, values_from = value_clean,
+              names_prefix = "trial_")
+bp_diff_detail <- bp_wide %>%
+  rowwise() %>%
+  mutate(
+    diff_12 = abs(trial_1 - trial_2),
+    diff_13 = abs(trial_1 - trial_3),
+    diff_23 = abs(trial_2 - trial_3),
+    max_diff = max(diff_12, diff_13, diff_23, na.rm = TRUE),
+    max_pair = case_when(
+      max_diff == diff_12 ~ "1-2",
+      max_diff == diff_13 ~ "1-3",
+      max_diff == diff_23 ~ "2-3",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  ungroup()
+bp_diff_summary <- bp_diff_detail %>%
+  count(measure, max_pair) %>%
+  group_by(measure) %>%
+  mutate(prop = n / sum(n))
+bp_diff_summary
+```
+
+When examining the within-subject variability, the largest difference typically occurred between the first and second trials, but these differences were small overall (mostly within 5–10 mmHg).
+This suggests that the three measurements were taken consecutively during the same examination session rather than at separate visits.
+If the measurements had been taken on different days, larger differences between trials would have been expected.
+
+# Conclusion
+Through systematic data cleaning and visualization of NHANES 2021–2023 data, this report demonstrated several key findings:
+
+1. The association between BMI and SBP was positive but modest, and men tended to have slightly higher SBP than women at similar BMI levels.
+
+2. BMI distributions varied modestly across race and education groups, with lower BMI among non-Hispanic Asians and higher BMI among Mexican American and non-Hispanic Black participants.
+
+3. Blood pressure trials showed minimal within-subject variation, indicating consistent measurement conditions within a single examination visit.
+
+I learned that reproducible workflows make data analysis more transparent and trustworthy.
+By integrating all code, outputs, and interpretations in one R Markdown file, I can easily rerun the entire process, share it with others, and ensure that the same results can be reproduced at any time.
